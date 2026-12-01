@@ -359,19 +359,32 @@ namespace xcmp.connection
             msg.DstAddress = (UInt16)MasterAddr;
             msg.SrcAddress = (UInt16)SrcAddress;
             msg.Payload = data;
-            // Send
-            sendMessage(msg);
             // Get ack if connection requires it
             if (ackRequired)
             {
-                // TODO: Await a DATA_MSG_ACK response to our transaction ID
-                XNLMessage resp = await getResponse(XNLOpcode.DATA_MSG_ACK, msg.TransactionID);
-                // Ensure our response has the same counter flag
-                if (resp.Rollover != msg.Rollover)
-                    throw new InvalidDataException($"ACK for XNL data contains wrong rollover flag! Got {resp.Rollover} but sent {msg.Rollover}");
-                // Ensure our response has the same TID
-                if (resp.TransactionID != msg.TransactionID)
-                    throw new InvalidDataException($"ACK for XNL data contains wrong transaction ID! Got {resp.TransactionID} but sent {msg.TransactionID}");
+                bool got = false;
+                uint tries = 1;
+                while (!got && tries <= 5)
+                {
+                    // Send the message
+                    sendMessage(msg);
+                    // Await a DATA_MSG_ACK response to our transaction ID
+                    XNLMessage resp = await getResponse(XNLOpcode.DATA_MSG_ACK, msg.TransactionID, msg.Rollover);
+                    // Ensure our response has the same counter flags
+                    if (resp.Rollover == msg.Rollover && resp.TransactionID == msg.TransactionID)
+                        got = true;
+                    else
+                        Log.Warning("Did not get ACK to our message! Try {try}/5", tries);
+                    // Increment the try counter
+                    tries++;
+                }
+                if (!got)
+                    throw new InvalidDataException($"Did not receive ACK for TID {msg.TransactionID}, Rollover {msg.Rollover} after {tries} tries");
+            }
+            // Otherwise just send the message
+            else
+            {
+                sendMessage(msg);
             }
             // After successful send, incremenet the counter
             incrementSentCounter();
@@ -405,13 +418,13 @@ namespace xcmp.connection
         /// </summary>
         /// <param name="transactionID"></param>
         /// <returns></returns>
-        private async Task<XNLMessage> getResponse(XNLOpcode opcode, UInt16 transactionID)
+        private async Task<XNLMessage> getResponse(XNLOpcode opcode, UInt16 transactionID, byte rollover)
         {
             Stopwatch sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < Timeout)
             {
                 // Try to find the matching message in the queue
-                XNLMessage msg = rxHistory.FirstOrDefault(m => m.Opcode == opcode && m.TransactionID == transactionID, null);
+                XNLMessage msg = rxHistory.FirstOrDefault(m => m.Opcode == opcode && m.TransactionID == transactionID && m.Rollover == rollover, null);
                 if (msg != null)
                     return msg;
                 // Sleep
@@ -478,7 +491,7 @@ namespace xcmp.connection
             // If it's not addressed to us and not a broadcast, ignore it
             if (msg.DstAddress != SrcAddress && msg.DstAddress != 0)
             {
-                Log.Warning("Ignoring XNL message sent to address {addr}, not us {us}", msg.DstAddress, SrcAddress);
+                Log.Warning("Ignoring XNL message sent to address {addr:X}, not us {us:X}", msg.DstAddress, SrcAddress);
                 return;
             }
             // Send an ACK if required
@@ -533,7 +546,7 @@ namespace xcmp.connection
                     msg.SrcAddress,
                     msg.TransactionID
                 );
-            // Actually send
+        // Actually send
             conn.Send(msg.GetMsgBytes());
         }
 
@@ -566,7 +579,9 @@ namespace xcmp.connection
                 byte deviceNumber = masterStatusMsg.Payload[5];
                 bool dataMsgSent = Convert.ToBoolean(masterStatusMsg.Payload[6]);
                 MasterAddr = masterStatusMsg.SrcAddress;
+                // Debug print
                 Log.Debug("XNL found master at address {addr:X4} using XNL version {ver:X4} (Device Type {type:X2}, Device Number {num:X2})", MasterAddr, xnlVersion, deviceType, deviceNumber);
+                // Send auth request
                 sendAuthRequest();
             }
         }
@@ -597,6 +612,7 @@ namespace xcmp.connection
             byte[] plaintext = authReply.Payload.Skip(2).Take(8).ToArray();
             // Generate encrypted key to use for all future messages
             encryptedKey = keys.GetEncrypted(plaintext);
+            // Debug print
             Log.Debug(
                 "Generated encrypted key {key} from plaintext {pt} for XNL connection",
                 Convert.ToHexString(encryptedKey),
@@ -653,6 +669,7 @@ namespace xcmp.connection
                 "Successfully authenticated and connected to XNL device {dstAddr:X4} (SrcAddr {src:X4}, LogicalAddr {logical:X4}, TIDBase {tid:X2}, Enc: {enc:X8})",
                 MasterAddr, SrcAddress, LogicalAddr, TIDBase, Convert.ToHexString(enc)
             );
+            // Update status
             Status = XCMPConnectionStatus.CONNECTED;
         }
 

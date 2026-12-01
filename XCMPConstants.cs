@@ -45,6 +45,8 @@ namespace xcmp
 
         ISH_READ = 0x100,
 
+        CODEPLUG_READ = 0x10A,
+
         ENTER_BOOT_MODE = 0x200,
 
         DEV_INIT_STS = 0x400,
@@ -52,6 +54,8 @@ namespace xcmp
         DISPTXT = 0x401,
 
         CHZNSEL = 0x40D,
+
+        SCANCTRL = 0x40F,
 
         PING = 0x431,
     }

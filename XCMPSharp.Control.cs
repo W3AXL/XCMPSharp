@@ -1,4 +1,6 @@
 using NAudio.SoundFont;
+using Org.BouncyCastle.Asn1.Sec;
+using rc2_core;
 using Serilog;
 
 namespace xcmp
@@ -209,27 +211,168 @@ namespace xcmp
             }
 
         }
-    }
 
-    public enum ScanControlFunction : byte
-    {
-        DISABLE = 0x00,
-        ENABLE = 0x01,
-        NUISANCE_DEL = 0x02,
-        NUISCANCE_RESET = 0x03,
-        DYNAMIC_PRIORITY = 0x04,
-        SCAN_LANDED = 0x05,
-        DESIGNATED_TX_MEMBER = 0x06,
-        SCAN_RESUMED = 0x07,
-        STATUS = 0x80
-    }
+        /// <summary>
+        /// Query the radio for the currently selected zone/channel indecies
+        /// </summary>
+        /// <returns></returns>
+        public async Task QueryCurrentZoneChannel()
+        {
+            ChanZoneSelectMsg msg = new ChanZoneSelectMsg(MsgType.REQUEST, ChanZoneSelFunction.QUERY_ZONE_CHAN);
+            await Send(msg);
+        }
 
-    public enum ScanControlState : byte
-    {
-        NORMAL_OFF = 0x00,
-        NORMAL_ON = 0x01,
-        VOTE_OFF = 0x02,
-        VOTE_ON = 0x03,
-        NO_LIST = 0xFF
+        public enum ScanControlFunction : byte
+        {
+            DISABLE = 0x00,
+            ENABLE = 0x01,
+            NUISANCE_DEL = 0x02,
+            NUISCANCE_RESET = 0x03,
+            DYNAMIC_PRIORITY = 0x04,
+            SCAN_LANDED = 0x05,
+            DESIGNATED_TX_MEMBER = 0x06,
+            SCAN_RESUMED = 0x07,
+            STATUS = 0x80
+        }
+
+        public enum ScanControlState : byte
+        {
+            NORMAL_OFF = 0x00,
+            NORMAL_ON = 0x01,
+            VOTE_OFF = 0x02,
+            VOTE_ON = 0x03,
+            NO_LIST = 0xFF
+        }
+
+        public class ScanControlMsg : XcmpMessage
+        {
+            /// <summary>
+            /// The scan function for this message
+            /// </summary>
+            public ScanControlFunction Function
+            {
+                get
+                {
+                    return (ScanControlFunction)Data[0];
+                }
+                set
+                {
+                    Data[0] = (byte)value;
+                }
+            }
+
+            /// <summary>
+            /// Current Scan State of the Radio (only valid for Replies)
+            /// </summary>
+            public ScanState? State
+            {
+                get
+                {
+                    if (MsgType == MsgType.RESPONSE)
+                        return (ScanState)Data[1];
+                    else
+                        return null;
+                }
+                set
+                {
+                    if (MsgType == MsgType.RESPONSE)
+                        Data[1] = (byte)value;
+                }
+            }
+
+            /// <summary>
+            /// Zone number for this scan message (broadcast only)
+            /// </summary>
+            public UInt16? Zone
+            {
+                get
+                {
+                    if (MsgType == MsgType.BROADCAST)
+                        return BitConverter.ToUInt16(Data.Skip(1).Take(2).Reverse().ToArray());
+                    else
+                        return null;
+                }
+                set
+                {
+                    if (MsgType == MsgType.BROADCAST)
+                        Array.Copy(BitConverter.GetBytes((UInt16)value).Reverse().ToArray(), 0, Data, 1, 2);
+                }
+            }
+
+            /// <summary>
+            /// Channel number for this scan message (broadcast only)
+            /// </summary>
+            public UInt16? Channel
+            {
+                get
+                {
+                    if (MsgType == MsgType.BROADCAST)
+                        return BitConverter.ToUInt16(Data.Skip(3).Take(2).Reverse().ToArray());
+                    else
+                        return null;
+                }
+                set
+                {
+                    if (MsgType == MsgType.BROADCAST)
+                        Array.Copy(BitConverter.GetBytes((UInt16)value).Reverse().ToArray(), 0, Data, 3, 2);
+                }
+            }
+
+            /// <summary>
+            /// Create a new Scan Control XCMP message
+            /// </summary>
+            /// <param name="function"></param>
+            public ScanControlMsg(MsgType type, ScanControlFunction function) : base(type, Opcode.SCANCTRL)
+            {
+                // Initialize the data array based on msg type
+                if (type == MsgType.REQUEST)
+                    Data = new byte[1];
+                else if (type == MsgType.RESPONSE)
+                    Data = new byte[2];
+                else if (type == MsgType.BROADCAST)
+                    Data = new byte[5];
+
+                // Set function
+                Function = function;
+            }
+
+            /// <summary>
+            /// Decode a message into a scan control msg
+            /// </summary>
+            /// <param name="msgBytes"></param>
+            public ScanControlMsg(byte[] msgBytes) : base (msgBytes)
+            {
+                if (Opcode != Opcode.SCANCTRL)
+                    throw new ArgumentException($"Cannot cast XCMP message with opcode {Enum.GetName(Opcode)} to a DISPTXT message!");
+                // Print
+                logDebugPrint();
+            }
+
+            /// <summary>
+            /// Cast a base XCMP message to a Scan Control message
+            /// </summary>
+            /// <param name="msg"></param>
+            /// <exception cref="ArgumentException"></exception>
+            public ScanControlMsg(XcmpMessage msg) : base(msg.MsgType, msg.Opcode)
+            {
+                if (Opcode != Opcode.SCANCTRL)
+                    throw new ArgumentException($"Cannot cast XCMP message with opcode {Enum.GetName(msg.Opcode)} to a DISPTXT message!");
+                // Copy things
+                Result = msg.Result;
+                Data = msg.Data;
+                // Print
+                logDebugPrint();
+            }
+
+            private void logDebugPrint()
+            {
+                if (MsgType == MsgType.REQUEST)
+                    Log.Debug("SCANCTRL Request: Function {function}", Enum.GetName(Function));
+                else if (MsgType == MsgType.RESPONSE)
+                    Log.Debug("SCANCTRL Response: Result {result}, Function {function}, State {state}", Enum.GetName(Result), Enum.GetName(Function), Enum.GetName(typeof(ScanState), State));
+                else if (MsgType == MsgType.BROADCAST)
+                    Log.Debug("SCANCTRL Broadcast: Function {function}, Zone {zone}, Channel {channel}", Enum.GetName(Function), Zone, Channel);
+            }
+        }
     }
 }

@@ -113,13 +113,20 @@ namespace xcmp
                 {
                     Result = (Result)data[2];
                     Data = data.Skip(3).ToArray();
-                    Log.Verbose("XCMP: Got MsgType {type:X} ({typeName}), Opcode {opcode:X} ({opcodeName}), Result {result:X} ({resultName}), Data: [{dataHex}]", MsgType, Enum.GetName(MsgType), Opcode, Enum.GetName(Opcode), Result, Enum.GetName(Result), Convert.ToHexString(Data));
                 }
                 else
                 {
                     Data = data.Skip(2).ToArray();
-                    Log.Verbose("XCMP: Got MsgType {type:X} ({typeName}), Opcode {opcode:X} ({opcodeName}), Data: [{dataHex}]", MsgType, Enum.GetName(MsgType), Opcode, Enum.GetName(Opcode), Convert.ToHexString(Data));
                 }
+                logDebugPrint();
+            }
+
+            private void logDebugPrint()
+            {
+                if (MsgType == MsgType.RESPONSE)
+                    Log.Verbose("XCMP: Got MsgType {type:X} ({typeName}), Opcode {opcode:X} ({opcodeName}), Result {result:X} ({resultName}), Data: [{dataHex}]", MsgType, Enum.GetName(MsgType), Opcode, Enum.GetName(Opcode), Result, Enum.GetName(Result), Convert.ToHexString(Data));
+                else
+                    Log.Verbose("XCMP: Got MsgType {type:X} ({typeName}), Opcode {opcode:X} ({opcodeName}), Data: [{dataHex}]", MsgType, Enum.GetName(MsgType), Opcode, Enum.GetName(Opcode), Convert.ToHexString(Data));
             }
         }
 
@@ -248,7 +255,7 @@ namespace xcmp
         private async Task sendBytes(byte[] data)
         {
             if (Status != XCMPConnectionStatus.CONNECTED) { throw new InvalidOperationException("XCMP not connected!"); }
-            Log.Verbose("XCMP: >>SENT>> {0}", Convert.ToHexString(data));
+            Log.Verbose("XCMP: Sending {0}", Convert.ToHexString(data));
             await _connection.Send(data);
         }
 
@@ -268,7 +275,7 @@ namespace xcmp
         /// <param name="data"></param>
         private void onReceiveBytes(byte[] data)
         {
-            Log.Verbose("XCMP: <<RCV<< {0}", Convert.ToHexString(data));
+            Log.Verbose("XCMP: Received {0}", Convert.ToHexString(data));
             XcmpMessage msg = new XcmpMessage(data);
             storeRxMessage(msg);
             OnReceive?.Invoke(this, msg);
