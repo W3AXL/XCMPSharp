@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using DirectShowLib;
 using Serilog;
 using System.IO.Ports;
 using System.Text;
@@ -32,7 +31,14 @@ namespace xcmp.connection
 
         public XCMPConnectionStatus Status { get; private set; }
         public event EventHandler<byte[]> OnReceive;
+        public event EventHandler<Exception?>? OnConnectionLost;
         public int Timeout { get; private set; }
+
+        /// <summary>
+        /// We are a byte stream if using TCP
+        /// </summary>
+        public bool IsByteStream => connType == IPConnectionType.TCP;
+        
         /// <summary>
         /// Remote radio IP address obtained during ppp connection
         /// </summary>
@@ -268,6 +274,12 @@ namespace xcmp.connection
                 xcmpConn = new XCMPIPConnection(pppdRemoteIp, connPort, connType);
                 // Bind receive event
                 xcmpConn.OnReceive += (sender, data) => { OnReceive?.Invoke(this, data); };
+                // Bind connection lost event
+                xcmpConn.OnConnectionLost += (s, ex) =>
+                {
+                    Status = XCMPConnectionStatus.ERROR;
+                    OnConnectionLost?.Invoke(this, ex);
+                };
                 // Wait for base connection to connect
                 await xcmpConn.Connect();
             }

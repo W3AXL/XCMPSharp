@@ -1,12 +1,6 @@
-using System.Net;
 using Serilog;
-using Org.BouncyCastle.Crypto.Operators;
-using System.Net.Sockets;
-using System.Data;
-using FFmpeg.AutoGen;
 using System.Diagnostics;
 using System.Collections.Concurrent;
-using Org.BouncyCastle.Crypto.Generators;
 
 namespace xcmp.connection
 {
@@ -241,6 +235,63 @@ namespace xcmp.connection
     }
 
     /// <summary>
+    /// Reassembles XNL messages from a TCP byte stream using the payload length field in the XNL header.
+    /// Not thread safe
+    /// </summary>
+    internal sealed class XnlFrameBuffer
+    {
+        private const int HeaderSize = 12;
+        private byte[] buf = new byte[2048];
+        private int count;
+
+        /// <summary>
+        /// Add received bytes and return every complete XNL message now available (possibly none)
+        /// </summary>
+        public List<byte[]> Feed(byte[] chunk)
+        {
+            List<byte[]> frames = new List<byte[]>();
+
+            // Append
+            if (count + chunk.Length > buf.Length)
+                Array.Resize(ref buf, Math.Max(buf.Length * 2, count + chunk.Length));
+            Buffer.BlockCopy(chunk, 0, buf, count, chunk.Length);
+            count += chunk.Length;
+
+            // Peel off complete frames
+            int offset = 0;
+            while (count - offset >= HeaderSize)
+            {
+                // Sanity check the opcode so we notice if we've lost sync with the stream
+                int opcode = (buf[offset] << 8) | buf[offset + 1];
+                if (opcode < 0x0001 || opcode > 0x000C)
+                {
+                    Log.Error("XNL framing lost sync (bad opcode {op:X4}), discarding {n} buffered bytes", opcode, count - offset);
+                    count = 0;
+                    return frames;
+                }
+
+                int payloadLen = (buf[offset + 10] << 8) | buf[offset + 11];
+                int frameLen = HeaderSize + payloadLen;
+                if (count - offset < frameLen)
+                    break;  // incomplete, wait for more data
+
+                frames.Add(buf.AsSpan(offset, frameLen).ToArray());
+                offset += frameLen;
+            }
+
+            // Shift any leftover partial frame to the front
+            if (offset > 0)
+            {
+                Buffer.BlockCopy(buf, offset, buf, 0, count - offset);
+                count -= offset;
+            }
+            return frames;
+        }
+
+        public void Reset() => count = 0;
+    }
+
+    /// <summary>
     /// A wrapper class for sending/receiving XNL-encapsulated XCMP
     /// </summary>
     public class XCMPXNLWrapper : XCMPBaseConnection
@@ -276,8 +327,13 @@ namespace xcmp.connection
         public XCMPConnectionStatus Status { get; private set; }
 
         public event EventHandler<byte[]> OnReceive;
+        public event EventHandler<Exception?>? OnConnectionLost;
 
         public int Timeout { get; private set; }
+
+        public bool IsByteStream => false;
+
+        private readonly XnlFrameBuffer frameBuffer = new XnlFrameBuffer();
 
         /// <summary>
         /// The encrypted plaintext value obtained after authentication
@@ -314,6 +370,8 @@ namespace xcmp.connection
         public async Task Connect()
         {
             Status = XCMPConnectionStatus.CONNECTING;
+            // Clear the buffer
+            frameBuffer.Reset();
             // Start the base connection
             await conn.Connect();
             // Query for master
@@ -440,7 +498,29 @@ namespace xcmp.connection
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="data"></param>
-        private void receiveHandler(object sender, byte[] data)
+        private void receiveHandler(object? sender, byte[] data)
+        {
+            // TCP needs reassembly, UDP datagrams are already whole messages
+            IEnumerable<byte[]> frames = conn.IsByteStream ? frameBuffer.Feed(data) : new[] { data };
+
+            foreach (byte[] frame in frames)
+            {
+                try
+                {
+                    handleFrame(frame);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "Error handling XNL frame {frame}", Convert.ToHexString(frame));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Handle a complete received byte frame
+        /// </summary>
+        /// <param name="data"></param>
+        private void handleFrame(byte[] data)
         {
             // Decode
             XNLMessage msg = new XNLMessage(data);
